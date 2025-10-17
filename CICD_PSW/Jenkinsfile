@@ -1,0 +1,58 @@
+pipeline {
+  agent any
+  environment {
+    REGISTRY = 'ghcr.io/domcastle/MY_CI-CD_PROJECT'
+    IMAGE_TAG = "${env.BRANCH_NAME}-${env.GIT_COMMIT.take(7)}"
+    VALUES_DEV  = 'app-deploy/helm/your-app/values-dev.yaml'
+    VALUES_PROD = 'app-deploy/helm/your-app/values-prod.yaml'
+  }
+  stages {
+    stage('Checkout'){ steps { checkout scm } }
+
+    stage('Build') {
+      steps {
+        sh '''
+        docker build -t ${REGISTRY}:${IMAGE_TAG} -f Dockerfile .
+        docker tag ${REGISTRY}:${IMAGE_TAG} ${REGISTRY}:latest || true
+        '''
+      }
+    }
+
+    stage('Security Scan') {
+      steps {
+        sh 'which trivy >/dev/null 2>&1 || echo "Install trivy first (or skip this stage)"'
+        sh 'trivy image --exit-code 0 ${REGISTRY}:${IMAGE_TAG} || true'
+      }
+    }
+
+    stage('Push Image') {
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'REGISTRY_CREDS', usernameVariable: 'USER', passwordVariable: 'PASS')]) {
+          sh '''
+          echo "$PASS" | docker login ghcr.io -u "$USER" --password-stdin
+          docker push ${REGISTRY}:${IMAGE_TAG}
+          docker push ${REGISTRY}:latest || true
+          '''
+        }
+      }
+    }
+
+    stage('Bump values (GitOps trigger)') {
+      steps {
+        script {
+          def valuesFile = (env.BRANCH_NAME == 'develop') ? VALUES_DEV : VALUES_PROD
+          sh '''
+          which yq >/dev/null 2>&1 || (echo "install yq first" && exit 1)
+          yq -i '.image.repository = env(REGISTRY)' ''' + '${valuesFile}' + '''
+          yq -i '.image.tag = env(IMAGE_TAG)' ''' + '${valuesFile}' + '''
+          git config user.name "jenkins-bot"
+          git config user.email "jenkins@local"
+          git add ''' + '${valuesFile}' + '''
+          git commit -m "chore: bump image to ${REGISTRY}:${IMAGE_TAG} [ci skip]" || true
+          git push origin HEAD:${BRANCH_NAME}
+          '''
+        }
+      }
+    }
+  }
+}

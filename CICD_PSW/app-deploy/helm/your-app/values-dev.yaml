@@ -1,0 +1,10 @@
+image:
+  repository: ghcr.io/domcastle/MY_CI-CD_PROJECT   # 레지스트리 경로
+  tag: "dev-initial"
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+
+service:
+  type: ClusterIP
+  port: 80
